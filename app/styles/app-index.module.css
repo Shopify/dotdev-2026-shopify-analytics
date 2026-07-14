@@ -1,0 +1,23 @@
+.analyticsGrid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr;
+  margin-block-end: 1rem;
+}
+
+.metricCardFrame {
+  display: grid;
+  min-height: 200px;
+  min-width: 0;
+}
+
+.metricCardFrame > s-shopifyql-metric-card {
+  display: block;
+  height: 100%;
+}
+
+@media (min-width: 551px) {
+  .analyticsGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

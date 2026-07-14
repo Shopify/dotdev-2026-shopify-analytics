@@ -1,0 +1,5 @@
+name = "Analytics Workshop App"
+roles = ["frontend", "backend"]
+
+[commands]
+dev = "pnpm exec react-router dev"
