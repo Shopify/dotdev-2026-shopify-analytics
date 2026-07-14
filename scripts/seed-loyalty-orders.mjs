@@ -17,6 +17,8 @@ const DEFAULT_BATCH_SIZE = 4;
 const DEFAULT_BATCH_DELAY_MS = 65_000;
 const APP_METAFIELD_NAMESPACE = "$app:loyalty";
 const SEED_TAG = "dotdev-loyalty-seed";
+const REQUIRED_ACCESS_SCOPES = ["write_orders"];
+const SHOPIFY_APP_CONFIG_PATH = join(process.cwd(), "shopify.app.toml");
 let cachedClientId;
 
 const rewardTiers = [
@@ -163,6 +165,39 @@ function readTomlString(filePath, key) {
   return match?.[1]?.trim() || undefined;
 }
 
+function assertRequiredAccessScopes() {
+  if (!existsSync(SHOPIFY_APP_CONFIG_PATH)) {
+    throw new Error(
+      `Missing Shopify app configuration: ${SHOPIFY_APP_CONFIG_PATH}`,
+    );
+  }
+
+  const configuredScopes = new Set(
+    (readTomlString(SHOPIFY_APP_CONFIG_PATH, "scopes") ?? "")
+      .split(",")
+      .map((scope) => scope.trim())
+      .filter(Boolean),
+  );
+  const missingScopes = REQUIRED_ACCESS_SCOPES.filter(
+    (scope) => !configuredScopes.has(scope),
+  );
+
+  if (missingScopes.length > 0) {
+    throw new Error(
+      [
+        "Shopify app configuration is missing required access scopes.",
+        `Missing: ${missingScopes.join(", ")}`,
+        "",
+        "Add the missing scopes to [access_scopes] in shopify.app.toml, for example:",
+        'scopes = "read_orders,read_reports,write_orders"',
+        "",
+        "Then run `pnpm dev` once so Shopify applies the updated configuration",
+        "before running `pnpm seed` again.",
+      ].join("\n"),
+    );
+  }
+}
+
 function randomItem(items) {
   return items[Math.floor(Math.random() * items.length)];
 }
@@ -192,7 +227,8 @@ function randomProcessedAt() {
 
 function buildOrder(index, currencyCode) {
   const tier = rewardTiers[index % rewardTiers.length];
-  const campaign = campaigns[(index + Math.floor(index / 2)) % campaigns.length];
+  const campaign =
+    campaigns[(index + Math.floor(index / 2)) % campaigns.length];
   const product = randomItem(products);
   const amount = randomMoney(tier.min, tier.max);
   const batch = Date.now();
@@ -280,6 +316,36 @@ async function runShopifyCli(args) {
 
     throw new Error(`Shopify CLI command failed:\n${details.join("\n")}`);
   }
+}
+
+function readShopifyCliOutput(outputFile, result, operation) {
+  if (existsSync(outputFile)) {
+    return readFileSync(outputFile, "utf8");
+  }
+
+  const cliOutput = [result.stdout?.trim(), result.stderr?.trim()]
+    .filter(Boolean)
+    .join("\n");
+  const accessScopeHint =
+    /Access denied for (metafieldDefinitionCreate|metafieldDefinitionUpdate|orderCreate)/i.test(
+      cliOutput,
+    )
+      ? [
+          "This operation requires `write_orders`.",
+          "Check [access_scopes] in shopify.app.toml and ensure the updated",
+          "configuration has been applied to the development store.",
+        ].join("\n")
+      : undefined;
+
+  throw new Error(
+    [
+      `${operation} failed without creating an output file.`,
+      cliOutput,
+      accessScopeHint,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
 }
 
 async function getShopFromShopifyCli() {
@@ -372,9 +438,10 @@ async function shopifyExecute(shop, query, variables = undefined) {
   }
 
   try {
-    await runShopifyCli(args);
-
-    const parsedOutput = JSON.parse(readFileSync(outputFile, "utf8"));
+    const result = await runShopifyCli(args);
+    const parsedOutput = JSON.parse(
+      readShopifyCliOutput(outputFile, result, "Shopify CLI GraphQL operation"),
+    );
     const data = parsedOutput.data ?? parsedOutput;
 
     if (parsedOutput.errors?.length) {
@@ -443,7 +510,7 @@ async function createOrderBatch(shop, batch) {
   );
 
   try {
-    await runShopifyCli([
+    const result = await runShopifyCli([
       "app",
       "bulk",
       "execute",
@@ -460,7 +527,11 @@ async function createOrderBatch(shop, batch) {
       outputFile,
     ]);
 
-    const lines = readFileSync(outputFile, "utf8")
+    const lines = readShopifyCliOutput(
+      outputFile,
+      result,
+      "Shopify CLI bulk GraphQL operation",
+    )
       .split(/\r?\n/)
       .filter(Boolean);
     const outcomes = new Map();
@@ -757,10 +828,7 @@ async function ensureMetafieldDefinitions(shop) {
   const readyDefinitions = [];
 
   for (const definition of metafieldDefinitions) {
-    const existingDefinition = await findMetafieldDefinition(
-      shop,
-      definition,
-    );
+    const existingDefinition = await findMetafieldDefinition(shop, definition);
 
     if (!existingDefinition) {
       const createdDefinition = await createMetafieldDefinition(
@@ -873,6 +941,8 @@ async function main() {
     printHelp();
     return;
   }
+
+  assertRequiredAccessScopes();
 
   const shop = await getShopFromShopifyCli();
 
